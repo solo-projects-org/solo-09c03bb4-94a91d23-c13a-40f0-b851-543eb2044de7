@@ -8,6 +8,13 @@
 给出准确的人次与去重人数，并明确标注哪些查法无法供数。换批试算期间旧批照常可查，
 提交失败继续供旧批。
 
+**补卡交接期换卡去重**：数据员可在客流查询页为每个已发布批次登记/撤销「换卡单」
+（旧卡 → 新卡 + 含首尾的生效起止日）；登记时按生效台账逐天核对，同一卡出现多个前卡、
+多个后卡或换卡链成环即整单退回。查询某日时沿当天有效换卡链用并查集把相连卡号计作同一人，
+列出各站与全日去重人数（人次仍按刷卡次数计）；校正只取 SQLite 留存的
+`card_counts(granularity='day_station')` 当日分站卡次，没有该留存就明确提示“无法校正”。
+内置可试的换卡专项样例（小份流水 + 4 张单据，含有效期交叠链与撤单演练），一键即可走通。
+
 ## 一键启动（Docker Compose，推荐）
 
 ```bash
@@ -26,6 +33,10 @@ curl http://127.0.0.1:8000/healthz
 3. 进入 **客流查询** 页选择批次与查法（按日 / 按站 / 按日分站 / 查全量），可按日期、车站过滤；
    未被本批组合覆盖的查法会显示 **“无法供数”**。
 4. **批次留档** 页可查看所有试算/提交/失败批次；历史已提交批次始终可在查询页下拉中选择查询。
+5. 体验**换卡去重**：回首页点「用换卡专项样例试算」并提交 → 客流查询页该批次的
+   「换卡单登记 / 撤销」卡片点「载入内置换卡样例单据（4 张）」→ 选日期 `2026-11-23`
+   勾选「换卡去重校正」，即可看到各站与全日合并人数；撤销 `OLD-C→NEW-C` 单后查 `2026-11-24`
+   可核对计数回退（详见下文「换卡去重（补卡交接期）」）。
 
 数据持久化在宿主机 `./data/`（SQLite 库 `data/gsb.db`、上传的试算 CSV 在 `data/uploads/`），
 `docker compose down` 不丢数据；加 `-v` 或删除 `./data` 才会清空。
@@ -43,7 +54,7 @@ bash scripts/run_local.sh        # 默认 http://127.0.0.1:8000
 # 或：python -m app.web
 ```
 
-运行自动化测试（含跨站去重、换批失败回滚、演示样例对账）：
+运行自动化测试（24 个用例：跨站去重、换批失败回滚、演示样例对账、换卡单核对/有效期交叠/撤单计数/批次隔离/并发）：
 
 ```bash
 pip install pytest
@@ -93,6 +104,61 @@ python3 demo/generate_demo.py
 若查询走卡次明细合并路径，SQL 用 `COUNT(DISTINCT card)` 在合并粒度重新去重，因此按日/按站/全量结果准确。
 （分组汇总直读路径的“去重人数”是该组口径；查询页在合计处也提示了跨组不能直接相加。）
 
+## 换卡去重（补卡交接期）
+
+旧卡停用时新卡启用，交接期内两张卡都可能有刷卡记录。系统在客流查询页提供按批次隔离的
+换卡单台账与按日链合并校正：
+
+- **换卡单**（SQLite 表 `card_changes`）：`批次 + 旧卡 old_card + 新卡 new_card +
+  生效起 start_date + 生效止 end_date + 状态 active/revoked`。日期为 `YYYY-MM-DD`，
+  区间**含首尾**、按日判定（`start_date <= 当日 <= end_date`）。
+- **登记核对**（`app/card_changes.py::register_orders`，单事务）：把新单与本批次现有
+  生效单据合并，对新单覆盖的每一天把单据视为 `旧卡 → 新卡` 有向边并检查：
+  1. 同一新卡当天有多个不同旧卡（**多个前卡**）；
+  2. 同一旧卡当天指向多个不同新卡（**多个后卡**）；
+  3. 有向链成环（含旧卡=新卡自环）。
+
+  任一冲突抛出中文错误，本次登记（含样例批量载入）整体回滚，**原单据沿用不变**。
+  核对只读本台账，**不扫描刷卡卡次**；撤销是软撤销（置 `revoked` 并记时间），删边不会制造冲突。
+- **按日校正**（`correct_day`）：在同一个只读事务里取当天生效单据与该批次
+  `card_counts` 中 `granularity='day_station'` 的当日分站卡次，先对所有边做并查集合并，
+  再按“当天有刷卡的卡号”统计每个车站与全日的根节点数。**一次查询的各站与全日数字来自同一份
+  单据快照、同一个并查集**；`人次 = SUM(cnt)` 保持刷卡次数口径不变。
+- **留存门槛**：校正只使用 `card_counts(day_station)`（日期×车站×卡片的卡次明细）。
+  若批次提交时未选 `card_day_station`（例如默认 cap=200 的主演示样例选中的是四个分组汇总），
+  校正返回 `available:false / kind:no_detail`，页面显示“无法校正”并给出新试算入口，
+  不会用 `agg_groups` 的现成去重数或回查 CSV 代替。
+- **并发与隔离**：换卡单按 `batch_id` 隔离；登记用极短的 `BEGIN IMMEDIATE` 写事务，
+  核对期间不扫卡次、不持跨批次锁，其他批次仍可登记/撤销，客流查询照常。
+
+### 可试的换卡样例（约 2 分钟走通）
+
+1. 首页点击 **「用换卡专项样例试算（旧卡/新卡交接场景）」**
+   （`POST /trial source=change_demo`，使用 `demo/换卡刷卡样例.csv`：16 行刷卡、
+   2026-11-23~24、3 个车站、10 张卡；方案显式只选 `card_day_station`，15 行卡次留存）。
+2. 在试算结果页点 **「确认提交并切换供数批次」**。
+3. 进入客流查询页（已自动选中该批次），在「换卡单登记 / 撤销」卡片点
+   **「载入内置换卡样例单据（4 张）」**（读取 `demo/换卡样例.csv`，4 张单全部通过核对），
+   页面会跳到 `2026-11-23` 的校正视图。
+4. 勾选查询表单里的 **「换卡去重校正」**、日期选 `2026-11-23` 后查询，实测口径：
+
+   | 日期 | 范围 | 人次 | 校正前卡号去重 | 换卡校正后人数 |
+   | --- | --- | --- | --- | --- |
+   | 2026-11-23 | 全日 | 9 | 7 | **4** |
+   | 2026-11-23 | 中心站 | 6 | 5 | **4**（OLD-A≡NEW-A） |
+   | 2026-11-23 | 西站 | 2 | 2 | **1**（OLD-B≡MID-B≡NEW-B 交叠链） |
+   | 2026-11-24 | 全日 | 7 | 7 | **4** |
+   | 2026-11-24 | 中心站 | 5 | 5 | **3**（B 链一段 + OLD-C≡NEW-C） |
+
+   其中 `OLD-B→MID-B` 仅 11-23 有效、`MID-B→NEW-B` 覆盖 11-23~24，体现**有效期交叠**
+   带来的按日链差异。
+5. 在单据表撤销 **#4 `OLD-C → NEW-C`（仅 2026-11-24 有效）**，再查 `2026-11-24`：
+   全日校正人数由 4 回到 **5**、中心站由 3 回到 **4**，人次始终为 7；11-23 不受影响。
+6. 可手动试冲突登记：如对 `OLD-A` 再登记 `OLD-A→K01`（区间与 `OLD-A→NEW-A` 交叠），
+   页面/API 会退回“当天旧卡 OLD-A 有多个后卡”，且台账与计数不变。
+
+样例文件由 `demo/generate_change_sample.py` 确定性生成，可随时 `python3 demo/generate_change_sample.py` 复现。
+
 ## 批次生命周期与切换原子性
 
 - `POST /trial`：保存上传 CSV 到 `data/uploads/<批次码>.csv`，解析、聚合、优化，写入 `batches`（status=`trial`，含参数、统计、方案 JSON）。**不写汇总表、不动供数指针**，旧批照常服务。
@@ -109,23 +175,44 @@ GET /healthz
 GET /api/batches
 # 查询：batch 可省略（默认当前供数批）；q ∈ day|station|day_station|full；可选 date=YYYY-MM-DD、station=车站名
 GET /api/query?batch=1&q=day&date=2026-11-23
+
+# 换卡单台账（batch 可省略=当前供数批；include_revoked=0 只看生效中）
+GET  /api/card-changes?batch=1
+# 登记换卡单（JSON）；冲突/非法输入返回 400 与中文 error，事务回滚不写入
+POST /api/card-changes   {"batch":1,"old_card":"OLD-A","new_card":"NEW-A","start_date":"2026-11-23","end_date":"2026-11-24"}
+# 撤销换卡单（软撤销）
+POST /api/card-changes/4/revoke
+# 某日换卡校正：返回各站 + 全日的人次/原去重/校正后去重、当天生效单据与合并组；
+# 缺少当日分站卡次留存时 HTTP 200 且 available=false、kind=no_detail
+GET  /api/correction?batch=1&date=2026-11-23
 ```
+
+网页表单路由（查询页内使用，带 flash 与 302 回跳）：
+
+- `POST /changes/register`：表单字段 `batch, old_card, new_card, start_date, end_date`（另带 `date/correct` 上下文用于错误回跳）。
+- `POST /changes/<id>/revoke`：撤销指定单据。
+- `POST /changes/load-demo`：把 `demo/换卡样例.csv` 的 4 张样例单原子登记到指定批次。
+- 查询页 GET 参数增加 `correct=1`：渲染换卡校正面板（仍需 `date`）。
 
 ## 目录结构
 
 ```
 app/
-  config.py       路径/默认参数/密钥
-  csv_source.py   CSV 编码识别、表头别名、日期归一、校验
-  summarize.py    8 种候选构建、256 子集优化、路由规划
-  storage.py      SQLite schema、批次状态机、原子提交、只读查询
-  web.py          Flask 路由（页面 + API）
-  templates/      base/index/trial/query/batches/_macros
+  config.py        路径/默认参数/密钥（含换卡样例路径）
+  csv_source.py    CSV 编码识别、表头别名、日期归一、校验
+  summarize.py     8 种候选构建、256 子集优化、路由规划
+  storage.py       SQLite schema（batches/agg_groups/card_counts/card_changes/meta）、批次状态机、原子提交、只读查询
+  card_changes.py  换卡单核对（前卡/后卡/成环）、登记/撤销、并查集按日链校正、样例单据解析
+  web.py           Flask 路由（页面 + 换卡单表单/API + 查询 API）
+  templates/      base/index/trial/query/batches/_macros（query 含换卡校正面板与单据管理）
   static/style.css
 demo/
-  刷卡样例.csv     内置演示数据（569 行，含跨站同卡）
-  generate_demo.py 确定性生成脚本
-tests/            12 个 pytest 用例（核心口径 + Web 全流程 + 故障切换）
+  刷卡样例.csv          内置演示数据（569 行，含跨站同卡）
+  generate_demo.py      确定性生成脚本
+  换卡刷卡样例.csv      换卡专项流水（16 行，OLD-A/NEW-A、交叠链、撤单演练）
+  换卡样例.csv          配套 4 张换卡单（旧卡,新卡,生效起,生效止）
+  generate_change_sample.py  换卡样例确定性生成脚本
+tests/            24 个 pytest 用例（核心口径 + Web 全流程 + 故障切换 + 换卡规则/交叠/撤单/隔离）
 scripts/          Docker 入口与本地启动脚本
 Dockerfile / docker-compose.yml / requirements.txt / .dockerignore
 交付报告.md        功能清单、实测结果与未完成项

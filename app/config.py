@@ -13,6 +13,9 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"
 DEFAULT_DEMO_CSV = BASE_DIR / "demo" / "刷卡样例.csv"
+# 换卡去重专项样例：配套的小份刷卡流水与换卡单台账
+DEFAULT_DEMO_CHANGE_CSV = BASE_DIR / "demo" / "换卡刷卡样例.csv"
+DEFAULT_DEMO_CHANGE_ORDERS = BASE_DIR / "demo" / "换卡样例.csv"
 
 DEFAULT_CAP = 200
 DEFAULT_FREQUENCIES: dict[str, float] = {
@@ -31,20 +34,30 @@ class Paths:
     db_path: Path
     secret_file: Path
     demo_csv: Path
+    demo_change_csv: Path
+    demo_change_orders_csv: Path
 
 
 def resolve_paths(data_dir: str | Path | None = None,
-                  demo_csv: str | Path | None = None) -> Paths:
+                  demo_csv: str | Path | None = None,
+                  demo_change_csv: str | Path | None = None,
+                  demo_change_orders_csv: str | Path | None = None) -> Paths:
     dd = Path(data_dir) if data_dir else Path(
         os.environ.get("GSB_DATA_DIR", str(DEFAULT_DATA_DIR)))
     dc = Path(demo_csv) if demo_csv else Path(
         os.environ.get("GSB_DEMO_CSV", str(DEFAULT_DEMO_CSV)))
+    dcc = Path(demo_change_csv) if demo_change_csv else Path(
+        os.environ.get("GSB_DEMO_CHANGE_CSV", str(DEFAULT_DEMO_CHANGE_CSV)))
+    dco = Path(demo_change_orders_csv) if demo_change_orders_csv else Path(
+        os.environ.get("GSB_DEMO_CHANGE_ORDERS", str(DEFAULT_DEMO_CHANGE_ORDERS)))
     return Paths(
         data_dir=dd,
         upload_dir=dd / "uploads",
         db_path=dd / "gsb.db",
         secret_file=dd / ".secret_key",
         demo_csv=dc,
+        demo_change_csv=dcc,
+        demo_change_orders_csv=dco,
     )
 
 

@@ -5,7 +5,10 @@
 <div class="page-head">
   <h1>常用客流查询（只读 SQLite 留存汇总）</h1>
   <p>选择批次与查法。每个批次的可查范围由其提交时选定的汇总组合决定；
-     未被覆盖的查法会明确标注“无法供数”，不会给出估算值。跨站同一卡片在合并路径下会按卡片代号重新去重。</p>
+     未被覆盖的查法会明确标注“无法供数”，不会给出估算值。跨站同一卡片在合并路径下会按卡片代号重新去重。<br>
+     <b>补卡交接期换卡去重：</b>在本页下方可为已发布批次登记/撤销换卡单（旧卡、新卡、含首尾的生效起止日），
+     查询时勾选「换卡去重校正」并指定日期，即沿当天有效换卡链把相连卡号计作同一人，列出各站与全日去重人数；
+     人次仍按刷卡次数计，校正只使用 SQLite 留存的当日分站卡次。</p>
 </div>
 
 {% if not batches %}
@@ -57,6 +60,18 @@
           </span>
         </label>
       {% endfor %}
+    </div>
+
+    <div class="correct-options">
+      <label class="check-line">
+        <input type="checkbox" name="correct" value="1" {{ 'checked' if correct_flag else '' }}>
+        <span>
+          <b>换卡去重校正</b>：按所选<b>日期</b>当天有效的换卡单（旧卡→新卡，生效起止含首尾）
+          沿换卡链把相连卡号计作同一人，下方列出<b>各站</b>与<b>全日</b>去重人数；
+          人次仍按刷卡次数计。
+          <span class="muted">需先选择日期，且本批次 SQLite 留存了「按日分站·卡次明细」，否则提示无法校正。</span>
+        </span>
+      </label>
     </div>
   </form>
 </section>
@@ -143,6 +158,244 @@
       </div>
     {% endif %}
   </section>
+
+  {% if selected_batch.status == 'committed' %}
+  {% if correct_flag %}
+  <section class="card" id="correction">
+    <h2>
+      换卡去重校正 · {{ date or '未指定日期' }}
+      <span class="badge badge-blue">{{ selected_batch.code }}</span>
+      {% if correction and correction.available %}<span class="badge badge-green">沿当天换卡链合并</span>{% endif %}
+    </h2>
+
+    {% if not correction or not correction.available %}
+      <div class="alert alert-warn">
+        <b>无法校正：{{ correction.reason if correction else '校正计算未执行' }}</b>
+        {% if correction and correction.kind == 'no_detail' %}
+          <br>本功能只读取 SQLite 中该批次留存的当日分站卡次
+          <code class="inline">card_counts</code>（granularity=<code class="inline">day_station</code>，即 日期×车站×卡片 的刷卡次数）；
+          不回查上传 CSV，也不用分组汇总的现成去重数替代。
+          <div class="actions" style="margin-top:12px">
+            <a class="btn btn-primary btn-sm" href="{{ url_for('index') }}#change-demo-form">用换卡专项样例试算（含该留存）</a>
+            <a class="btn btn-ghost btn-sm" href="{{ url_for('index') }}">去上传自己的流水并新试算</a>
+            <a class="btn btn-ghost btn-sm" href="{{ url_for('query_page', batch=selected_batch.id) }}">关闭校正</a>
+          </div>
+        {% elif correction and correction.kind == 'no_date' %}
+          <div class="actions" style="margin-top:12px">
+            <a class="btn btn-primary btn-sm"
+               href="{{ url_for('query_page', batch=selected_batch.id, q=qid, date='2026-11-23', correct='1') }}">
+              用样例日期 2026-11-23 试看
+            </a>
+          </div>
+        {% endif %}
+      </div>
+    {% else %}
+      <div class="route-note">
+        <span>🔗</span>
+        <div>
+          <b>同一份单据快照：</b>本次各站与全日数字均使用 <b>{{ correction.date }}</b> 当天有效的
+          <b>{{ correction.n_orders_effective }}</b> 张换卡单构建同一条换卡链（并查集）；
+          口径：<b>人次</b> = 当日分站卡次 <code class="inline">SUM(cnt)</code>（刷卡次数，不随换卡改变）；
+          <b>校正后人数</b> = 相连卡号合并为同一人后的根节点数。
+        </div>
+      </div>
+
+      {% if correction.orders %}
+      <div class="chain-list">
+        {% for o in correction.orders %}
+        <span class="chain-edge">
+          <span class="chain-id">#{{ o.id }}</span>
+          <code class="inline">{{ o.old_card }}</code><span class="chain-arrow">→</span><code class="inline">{{ o.new_card }}</code>
+          <span class="muted small">{{ o.start_date }} ~ {{ o.end_date }}（含首尾）</span>
+        </span>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="alert alert-info">
+        {{ correction.date }} 当天没有生效中的换卡单，校正结果与原始卡号去重完全一致；
+        可在下方「换卡单登记 / 撤销」卡片登记单据后重新查询。
+      </div>
+      {% endif %}
+
+      <div class="stat-grid">
+        <div class="stat"><div class="k">全日人次（刷卡次数，不变）</div><div class="v brand">{{ correction.day.trips }}</div></div>
+        <div class="stat"><div class="k">校正前全日去重（卡号数）</div><div class="v">{{ correction.day.raw_distinct }}</div></div>
+        <div class="stat"><div class="k">换卡校正后全日人数</div><div class="v green">{{ correction.day.corrected_distinct }}</div></div>
+        <div class="stat"><div class="k">链合并减少（人）</div><div class="v">{{ correction.day.raw_distinct - correction.day.corrected_distinct }}</div></div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>车站</th>
+              <th class="num">人次（刷卡次数）</th>
+              <th class="num">校正前去重人数</th>
+              <th class="num">校正后人数（换卡链合并）</th>
+              <th>本站参与换卡合并的卡号</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for s in correction.stations %}
+            <tr>
+              <td><b>{{ s.station }}</b></td>
+              <td class="num">{{ s.trips }}</td>
+              <td class="num">{{ s.raw_distinct }}</td>
+              <td class="num"><b class="text-green">{{ s.corrected_distinct }}</b></td>
+              <td class="small">
+                {% if s.merged_cards %}
+                  {% for c in s.merged_cards %}<code class="inline">{{ c }}</code>{% if not loop.last %}<span class="merge-link">≡</span>{% endif %}{% endfor %}
+                {% else %}<span class="muted">—</span>{% endif %}
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5" class="table-empty">该日期在本批次留存的当日分站卡次中没有刷卡记录。</td></tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr style="background:#f7f9fd;font-weight:700">
+              <td>全日（{{ correction.stations | length }} 个有记录车站）</td>
+              <td class="num">{{ correction.day.trips }}</td>
+              <td class="num">{{ correction.day.raw_distinct }}</td>
+              <td class="num text-green">{{ correction.day.corrected_distinct }}</td>
+              <td class="small muted" style="font-weight:400">各站去重不可直接相加；全日与各站共用同一份单据/并查集</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      {% if correction.merged_groups %}
+      <h3 class="sub-head">当天沿换卡链实际合并的卡号组（相连卡号计作同一人）</h3>
+      <div class="merge-groups">
+        {% for g in correction.merged_groups %}
+        <div class="merge-group">
+          <div class="merge-cards">
+            {% for c in g.cards %}<code class="inline">{{ c }}</code>{% if not loop.last %}<span class="merge-link">≡</span>{% endif %}{% endfor %}
+            <span class="badge badge-green" style="margin-left:6px">{{ g.size }} 卡 = 1 人</span>
+          </div>
+          <div class="small muted">刷卡出现车站：{{ g.stations | join('、') }}</div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <p class="small muted" style="margin-bottom:0">
+        数据来源：仅读取批次 <code class="inline">{{ selected_batch.code }}</code> 在 SQLite 留存的
+        <code class="inline">card_counts</code>（granularity=<code class="inline">day_station</code>）；
+        登记/撤销换卡单本身不扫描卡次。撤销单据后，重新查询即按剩余生效单据重算。
+      </p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card" id="changes">
+    <h2>
+      换卡单登记 / 撤销
+      <span class="badge badge-blue">{{ selected_batch.code }}</span>
+      {% if change_orders %}<span class="badge badge-gray">{{ change_orders | length }} 张单据（含已撤销）</span>{% endif %}
+    </h2>
+    <p class="small muted" style="margin-top:0">
+      换卡单<b>按当前已发布批次隔离</b>：填写旧卡、新卡与生效起止日（<b>含首尾</b>，按日判定）。
+      登记时按台账逐天核对——任一天同一卡有<b>多个前卡</b>、<b>多个后卡</b>或换卡链<b>成环</b>，
+      本次登记（含样例批量载入）整体退回、原单不变；核对过程不扫描刷卡卡次。
+      撤销为软撤销留痕，撤销后查询当天立即按剩余有效单据重算；其他批次改单与客流查询不受影响。
+    </p>
+
+    <form method="post" action="{{ url_for('change_register') }}" class="change-register-form">
+      <input type="hidden" name="batch" value="{{ selected_batch.id }}">
+      <input type="hidden" name="date" value="{{ date or '' }}">
+      <input type="hidden" name="correct" value="{{ '1' if correct_flag else '' }}">
+      <div class="form-row" style="align-items:flex-end">
+        <div class="field" style="flex:1;min-width:130px;margin-bottom:0">
+          <label for="old_card">旧卡（被替换卡号）</label>
+          <input type="text" id="old_card" name="old_card" required maxlength="128" placeholder="如 OLD-A" autocomplete="off">
+        </div>
+        <div class="field" style="flex:1;min-width:130px;margin-bottom:0">
+          <label for="new_card">新卡（换发卡号）</label>
+          <input type="text" id="new_card" name="new_card" required maxlength="128" placeholder="如 NEW-A" autocomplete="off">
+        </div>
+        <div class="field" style="width:165px;margin-bottom:0">
+          <label for="start_date">生效起（含当天）</label>
+          <input type="date" id="start_date" name="start_date" required value="{{ date or '' }}">
+        </div>
+        <div class="field" style="width:165px;margin-bottom:0">
+          <label for="end_date">生效止（含当天）</label>
+          <input type="date" id="end_date" name="end_date" required value="{{ date or '' }}">
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <button type="submit" class="btn btn-primary">登记换卡单</button>
+        </div>
+      </div>
+    </form>
+
+    <div class="sample-load-row">
+      <form method="post" action="{{ url_for('change_load_demo') }}">
+        <input type="hidden" name="batch" value="{{ selected_batch.id }}">
+        <button type="submit" class="btn btn-secondary btn-sm">载入内置换卡样例单据（4 张）</button>
+      </form>
+      <span class="small muted">
+        来自 <code class="inline">demo/换卡样例.csv</code>（OLD-A→NEW-A、OLD-B→MID-B→NEW-B 链、OLD-C→NEW-C 等）；
+        建议先在首页用 <a href="{{ url_for('index') }}#change-demo-form">「用换卡专项样例试算」</a> 提交对应批次，再载入并查 2026-11-23 / 2026-11-24，撤销 OLD-C 单可看计数回退。
+      </span>
+    </div>
+
+    <hr class="hr">
+
+    {% if change_orders %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>旧卡 → 新卡</th>
+            <th>生效区间（含首尾）</th>
+            <th>状态</th>
+            <th>登记时间 / 来源</th>
+            <th>撤销时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for o in change_orders %}
+          <tr>
+            <td class="num">{{ o.id }}</td>
+            <td style="white-space:normal">
+              <code class="inline">{{ o.old_card }}</code>
+              <span class="chain-arrow">→</span>
+              <code class="inline">{{ o.new_card }}</code>
+            </td>
+            <td class="small">{{ o.start_date }} ~ {{ o.end_date }}</td>
+            <td>
+              {% if o.status == 'active' %}<span class="badge badge-green">生效中</span>
+              {% else %}<span class="badge badge-gray">已撤销</span>{% endif %}
+            </td>
+            <td class="small">{{ o.created_at }}<br><span class="muted">{{ o.created_by or '—' }}</span></td>
+            <td class="small">{{ o.revoked_at or '—' }}</td>
+            <td>
+              {% if o.status == 'active' %}
+              <form method="post" action="{{ url_for('change_revoke', order_id=o.id) }}"
+                    onsubmit="return confirm('确认撤销换卡单 #{{ o.id }}（{{ o.old_card }} → {{ o.new_card }}，{{ o.start_date }}~{{ o.end_date }}）？撤销后相关日期的校正计数将立即重算。');"
+                    style="display:inline">
+                <input type="hidden" name="batch" value="{{ selected_batch.id }}">
+                <input type="hidden" name="date" value="{{ date or '' }}">
+                <input type="hidden" name="correct" value="{{ '1' if correct_flag else '' }}">
+                <button type="submit" class="btn btn-danger btn-sm">撤销</button>
+              </form>
+              {% else %}<span class="muted small">已留痕</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="table-empty">
+      本批次还没有换卡单。在上方填写旧卡、新卡与生效起止日即可登记；
+      登记后回到查询表单选择日期并勾选「换卡去重校正」，即可看到合并后的各站与全日人数。
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

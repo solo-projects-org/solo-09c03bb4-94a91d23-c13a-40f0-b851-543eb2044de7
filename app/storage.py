@@ -3,6 +3,7 @@
 - batches：每次试算/提交一个批次，保存参数、统计、优化方案 JSON 与状态；
 - agg_groups：分组汇总（按日/按站/按日分站/全量），按 batch_id 隔离；
 - card_counts：组内每张卡的刷卡次数，按 batch_id 隔离，供合并重去重；
+- card_changes：换卡单（旧卡→新卡 + 含首尾生效区间 + active/revoked），按 batch_id 隔离；
 - meta.active_batch_id：当前对外供数批次指针。
 
 提交在单个事务内完成“写汇总行 + 批次置为 committed + 切换 active 指针”，
@@ -64,6 +65,25 @@ CREATE TABLE IF NOT EXISTS card_counts (
 
 CREATE INDEX IF NOT EXISTS idx_agg_batch ON agg_groups(batch_id, granularity);
 CREATE INDEX IF NOT EXISTS idx_card_batch ON card_counts(batch_id, granularity);
+
+-- 换卡单（补卡交接期 旧卡→新卡，按批次隔离）。
+-- status='active' 为生效单据；撤销为软删除（revoked），保留留痕与计数重算依据。
+-- 生效区间为闭区间 [start_date, end_date]（含首尾），按 YYYY-MM-DD 字典序比较。
+CREATE TABLE IF NOT EXISTS card_changes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id    INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    old_card    TEXT NOT NULL,
+    new_card    TEXT NOT NULL,
+    start_date  TEXT NOT NULL,
+    end_date    TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+    created_at  TEXT NOT NULL,
+    revoked_at  TEXT,
+    created_by  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_card_changes_batch
+    ON card_changes(batch_id, status, start_date, end_date);
 """
 
 

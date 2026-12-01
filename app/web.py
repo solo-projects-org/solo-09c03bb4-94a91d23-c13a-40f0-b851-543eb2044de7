@@ -1,4 +1,4 @@
-"""Flask 网页：上传试算、方案确认切换、只读查询、批次留档、JSON API、健康检查。"""
+"""Flask 网页：上传试算、方案确认切换、只读查询、换卡去重、批次留档、JSON API、健康检查。"""
 from __future__ import annotations
 
 import os
@@ -6,20 +6,28 @@ import shutil
 import secrets
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from flask import (
     Flask, flash, jsonify, redirect, render_template, request, url_for,
 )
 from werkzeug.utils import secure_filename
 
-from . import config, csv_source, storage, summarize
+from . import card_changes, config, csv_source, storage, summarize
 
 
 def create_app(data_dir: str | Path | None = None,
                demo_csv: str | Path | None = None,
-               secret_key: str | None = None) -> Flask:
+               secret_key: str | None = None,
+               demo_change_csv: str | Path | None = None,
+               demo_change_orders_csv: str | Path | None = None) -> Flask:
     app = Flask(__name__)
-    paths = config.resolve_paths(data_dir=data_dir, demo_csv=demo_csv)
+    paths = config.resolve_paths(
+        data_dir=data_dir,
+        demo_csv=demo_csv,
+        demo_change_csv=demo_change_csv,
+        demo_change_orders_csv=demo_change_orders_csv,
+    )
     paths.data_dir.mkdir(parents=True, exist_ok=True)
     paths.upload_dir.mkdir(parents=True, exist_ok=True)
     app.config["GSB_PATHS"] = paths
@@ -79,7 +87,9 @@ def create_app(data_dir: str | Path | None = None,
         stored_path = paths.upload_dir / f"{code}.csv"
         source_label = code
 
-        use_demo = request.form.get("source") == "demo"
+        source_kind = request.form.get("source") or "upload"
+        use_demo = source_kind == "demo"
+        use_change_demo = source_kind == "change_demo"
         try:
             if use_demo:
                 demo_path = Path(paths.demo_csv)
@@ -87,6 +97,14 @@ def create_app(data_dir: str | Path | None = None,
                     raise csv_source.CsvFormatError(f"内置演示样例不存在：{demo_path}")
                 shutil.copyfile(demo_path, stored_path)
                 source_label = demo_path.name
+            elif use_change_demo:
+                # 换卡去重专项样例：小份交接期流水，含旧卡/新卡同日与跨站记录
+                change_demo_path = Path(paths.demo_change_csv)
+                if not change_demo_path.exists():
+                    raise csv_source.CsvFormatError(
+                        f"换卡专项样例不存在：{change_demo_path}")
+                shutil.copyfile(change_demo_path, stored_path)
+                source_label = change_demo_path.name
             else:
                 upload = request.files.get("csv")
                 if upload is None or not upload.filename:
@@ -100,7 +118,14 @@ def create_app(data_dir: str | Path | None = None,
 
             loaded = csv_source.load_swipe_csv(stored_path)
             bundle = summarize.build_bundle(loaded.rows)
-            plan = summarize.optimize(bundle, cap, frequencies)
+            if use_change_demo:
+                # 换卡校正只认 SQLite 留存的当日分站卡次明细；专项样例显式只选
+                # card_day_station（该产物单独即可支撑四种查法的合并重去重），
+                # 保证提交后查询页可直接登记换卡单并做链合并校正。
+                plan = summarize.build_plan(
+                    bundle, ["card_day_station"], cap=cap, frequencies=frequencies)
+            else:
+                plan = summarize.optimize(bundle, cap, frequencies)
             stats = {
                 "encoding": loaded.encoding,
                 "n_swipes": bundle.n_swipes,
@@ -184,12 +209,39 @@ def create_app(data_dir: str | Path | None = None,
             batch_id = active_id
 
         qid, date, station = _query_args()
+        correct_flag = request.args.get("correct") == "1"
         result = None
         selected_batch = storage.get_batch(db, batch_id) if batch_id else None
         if selected_batch is not None and selected_batch["status"] == "committed":
             result = storage.query_summary(db, batch_id, qid, date=date, station=station)
         elif selected_batch is not None:
             flash(f"批次 {selected_batch['code']} 尚未提交，不能查询供数", "warning")
+
+        # 换卡去重：管理单据列表 + 当日校正结果（分站/全日共用同一份单据快照）
+        change_orders: list[dict[str, Any]] = []
+        correction: dict[str, Any] | None = None
+        if selected_batch is not None and selected_batch["status"] == "committed":
+            change_orders = card_changes.list_orders(db, selected_batch["id"])
+            if correct_flag:
+                if not date:
+                    correction = {
+                        "available": False,
+                        "kind": "no_date",
+                        "date": "",
+                        "reason": "换卡去重按“查询日当天有效”的换卡链计算，请先选择一个日期"
+                                  "（单据生效起止含首尾，按日判定）。",
+                    }
+                else:
+                    try:
+                        correction = card_changes.correct_day(
+                            db, selected_batch["id"], date)
+                    except card_changes.ChangeOrderError as exc:
+                        correction = {
+                            "available": False,
+                            "kind": "error",
+                            "date": date,
+                            "reason": str(exc),
+                        }
 
         return render_template(
             "query.html",
@@ -201,6 +253,9 @@ def create_app(data_dir: str | Path | None = None,
             date=date or "",
             station=station or "",
             result=result,
+            correct_flag=correct_flag,
+            correction=correction,
+            change_orders=change_orders,
         )
 
     @app.get("/api/query")
@@ -227,6 +282,159 @@ def create_app(data_dir: str | Path | None = None,
     @app.get("/api/batches")
     def api_batches():
         return jsonify({"ok": True, "batches": storage.list_batches(p().db_path)})
+
+    # ---------------- 换卡单：登记 / 撤销 / 样例载入（网页表单） ----------------
+    def _query_redirect(batch_id: int | None, *, date: str | None = None,
+                         correct: bool = False, anchor: str = ""):
+        if not batch_id:
+            return redirect(url_for("query_page"))
+        kwargs: dict[str, Any] = {"batch": batch_id}
+        if date:
+            kwargs["date"] = date
+        if correct:
+            kwargs["correct"] = "1"
+        target = url_for("query_page", **kwargs)
+        return redirect(target + (f"#{anchor}" if anchor else ""))
+
+    @app.post("/changes/register")
+    def change_register():
+        db = p().db_path
+        try:
+            batch_id = int(request.form.get("batch") or 0)
+        except (TypeError, ValueError):
+            flash("缺少有效的批次编号，换卡单未登记", "error")
+            return redirect(url_for("query_page"))
+        form_date = (request.form.get("date") or "").strip() or None
+        keep_correct = request.form.get("correct") == "1"
+        payload = {
+            "old_card": request.form.get("old_card", ""),
+            "new_card": request.form.get("new_card", ""),
+            "start_date": request.form.get("start_date", ""),
+            "end_date": request.form.get("end_date", ""),
+        }
+        try:
+            orders = card_changes.register_orders(
+                db, batch_id, [payload], created_by="web-form")
+        except card_changes.ChangeOrderError as exc:
+            # 核对退回：事务已回滚，原单全部沿用；回到查询页换卡单区
+            flash(f"换卡单登记被退回，本次未写入、原单据保持不变：{exc}", "error")
+            return _query_redirect(batch_id, date=form_date, correct=keep_correct,
+                                   anchor="changes")
+        order = orders[0]
+        flash(
+            f"换卡单 #{order['id']} 已登记并生效：{order['old_card']} → {order['new_card']}，"
+            f"有效期 {order['start_date']} 至 {order['end_date']}（含首尾）。"
+            "已按登记时台账逐天核对前卡/后卡与链路；可在查询页选该起始日勾选校正查看。",
+            "success",
+        )
+        return _query_redirect(batch_id, date=order["start_date"],
+                               correct=True, anchor="correction")
+
+    @app.post("/changes/<int:order_id>/revoke")
+    def change_revoke(order_id: int):
+        db = p().db_path
+        form_date = (request.form.get("date") or "").strip() or None
+        keep_correct = request.form.get("correct") == "1"
+        try:
+            order = card_changes.revoke_order(db, order_id)
+        except card_changes.ChangeOrderError as exc:
+            existing = card_changes.get_order(db, order_id)
+            bid = existing["batch_id"] if existing else None
+            flash(f"撤销换卡单失败：{exc}", "error")
+            return _query_redirect(bid, date=form_date, correct=keep_correct,
+                                   anchor="changes")
+        flash(
+            f"换卡单 #{order_id}（{order['old_card']} → {order['new_card']}）已撤销；"
+            "之后查询不再沿该单合并，计数按剩余有效单据立即重算。",
+            "success",
+        )
+        return _query_redirect(int(order["batch_id"]), date=form_date,
+                               correct=keep_correct, anchor="correction")
+
+    @app.post("/changes/load-demo")
+    def change_load_demo():
+        db = p().db_path
+        try:
+            batch_id = int(request.form.get("batch") or 0)
+        except (TypeError, ValueError):
+            flash("缺少有效的批次编号，样例换卡单未载入", "error")
+            return redirect(url_for("query_page"))
+        orders_csv = Path(p().demo_change_orders_csv)
+        try:
+            items = card_changes.load_change_orders_csv(orders_csv)
+            inserted = card_changes.register_orders(
+                db, batch_id, items, created_by="demo-sample")
+        except (card_changes.ChangeOrderError, OSError) as exc:
+            flash(f"换卡样例载入失败，本次未写入、原单据保持不变：{exc}", "error")
+            return _query_redirect(batch_id, anchor="changes")
+        first_day = min(o["start_date"] for o in inserted)
+        flash(
+            f"已从 {orders_csv.name} 载入 {len(inserted)} 张换卡样例单（全部通过逐天核对）。"
+            f"已为你打开 {first_day} 的换卡校正视图；也可在下方单据表撤销任意一张核对计数变化。",
+            "success",
+        )
+        return _query_redirect(batch_id, date=first_day, correct=True,
+                               anchor="correction")
+
+    # ---------------- 换卡去重 JSON API ----------------
+    def _resolve_batch_id_for_api():
+        raw = request.args.get("batch")
+        if raw:
+            try:
+                return int(raw), None
+            except ValueError:
+                return None, "batch 参数必须是整数"
+        active = storage.get_active_batch(p().db_path)
+        if active is None:
+            return None, "尚无已提交批次，请先上传试算并提交"
+        return active["id"], None
+
+    @app.get("/api/card-changes")
+    def api_card_changes_list():
+        batch_id, err = _resolve_batch_id_for_api()
+        if err:
+            return jsonify({"ok": False, "error": err}), 400 if "整数" in err else 409
+        include_revoked = request.args.get("include_revoked", "1") != "0"
+        orders = card_changes.list_orders(p().db_path, batch_id,
+                                          include_revoked=include_revoked)
+        return jsonify({"ok": True, "batch_id": batch_id, "orders": orders})
+
+    @app.post("/api/card-changes")
+    def api_card_changes_create():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = request.form.to_dict()
+        try:
+            batch_id = int(payload.get("batch") or 0)
+            orders = card_changes.register_orders(p().db_path, batch_id, [payload])
+        except (TypeError, ValueError) as exc:
+            return jsonify({"ok": False, "error": f"batch 参数必须是整数：{exc}"}), 400
+        except card_changes.ChangeOrderError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "order": orders[0]}), 201
+
+    @app.post("/api/card-changes/<int:order_id>/revoke")
+    def api_card_changes_revoke(order_id: int):
+        try:
+            order = card_changes.revoke_order(p().db_path, order_id)
+        except card_changes.ChangeOrderError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "order": order})
+
+    @app.get("/api/correction")
+    def api_correction():
+        batch_id, err = _resolve_batch_id_for_api()
+        if err:
+            return jsonify({"ok": False, "error": err}), 400 if "整数" in err else 409
+        date = (request.args.get("date") or "").strip()
+        if not date:
+            return jsonify({"ok": False, "error": "date 参数必填（YYYY-MM-DD，换卡链按日生效）"}), 400
+        try:
+            correction = card_changes.correct_day(p().db_path, batch_id, date)
+        except card_changes.ChangeOrderError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        # 缺少当日分站卡次留存等情况是“可预期的无法校正”，与 covered:false 同口径 200
+        return jsonify({"ok": True, **correction})
 
     # ---------------- 批次留档 ----------------
     @app.get("/batches")

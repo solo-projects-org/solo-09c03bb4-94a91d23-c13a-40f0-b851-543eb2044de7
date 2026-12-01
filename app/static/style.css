@@ -188,3 +188,32 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 
 .confirm-box { background: #fff8ec; border: 1px solid #f0d9a8; border-radius: 10px; padding: 14px 16px; margin-top: 16px; }
 code.inline { background: var(--gray-soft); padding: 1px 6px; border-radius: 5px; font-size: 12.5px; }
+
+/* ---------- 换卡去重 ---------- */
+.correct-options { margin-top: 14px; padding: 12px 14px; background: #f8faff; border: 1px dashed #b9c6e4; border-radius: 10px; }
+.check-line { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; font-size: 13.5px; line-height: 1.6; }
+.check-line input[type=checkbox] { width: 17px; height: 17px; margin-top: 3px; flex: 0 0 auto; accent-color: var(--brand); cursor: pointer; }
+.text-green { color: var(--green); }
+.sub-head { font-size: 15px; margin: 18px 0 10px; }
+
+.chain-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+.chain-edge {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  background: var(--green-soft); border: 1px solid #bfe6d6; color: var(--green);
+  border-radius: 999px; padding: 5px 12px; font-size: 12.5px;
+}
+.chain-edge code.inline { background: rgba(255,255,255,.75); color: var(--ink); }
+.chain-id { font-weight: 700; opacity: .75; }
+.chain-arrow { color: var(--brand); font-weight: 700; }
+
+.merge-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.merge-group { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: #fbfcfe; }
+.merge-cards { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.merge-link { color: var(--green); font-weight: 800; margin: 0 2px; }
+
+.change-register-form .form-row { margin-bottom: 0; }
+.sample-load-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.sample-load-row form { margin: 0; }
+
+/* 换卡单表格内的箭头不换行 */
+table.data .chain-arrow { white-space: nowrap; }

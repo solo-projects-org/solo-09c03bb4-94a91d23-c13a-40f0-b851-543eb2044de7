@@ -72,6 +72,25 @@
         说明：试算只生成“试算批次”，不改动当前供数；提交动作在试算结果页确认后才执行。
       </p>
     </form>
+
+    <form method="post" action="{{ url_for('trial') }}" id="change-demo-form"
+          style="margin-top:16px;padding-top:16px;border-top:1px dashed var(--line)">
+      <input type="hidden" name="source" value="change_demo">
+      <input type="hidden" name="cap" value="200">
+      <input type="hidden" name="freq_day" value="100">
+      <input type="hidden" name="freq_station" value="60">
+      <input type="hidden" name="freq_day_station" value="40">
+      <input type="hidden" name="freq_full" value="10">
+      <div class="actions" style="margin-top:0">
+        <button type="submit" class="btn btn-secondary">用换卡专项样例试算（旧卡/新卡交接场景）</button>
+      </div>
+      <p class="small muted" style="margin:8px 0 0">
+        专项流水 <code class="inline">demo/换卡刷卡样例.csv</code>（2 个日期 × 3 个车站，
+        含 OLD-A/NEW-A、OLD-B→MID-B→NEW-B 链等）会显式保留「按日分站卡次明细」；
+        提交后到 <a href="{{ url_for('query_page') }}">客流查询</a> 点「载入内置换卡样例单据」，
+        选 2026-11-23 勾选换卡校正即可看各站/全日合并人数，并可撤销单据核对计数回退。
+      </p>
+    </form>
   </section>
 
   <section>
