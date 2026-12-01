@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge %}
+{% block title %}批次留档 · 闸机汇总供数{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <h1>批次留档（SQLite 留存）</h1>
+  <p>每次试算生成一个批次记录；只有“已提交供数”的批次才写入汇总表并可在查询页供数。
+     换批试算期间旧批照常可查；提交成功后当前供数指针原子切换，历史批次的汇总始终保留。</p>
+</div>
+
+<section class="card">
+  {% if batches %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>批次编号</th><th>源文件</th><th>状态</th><th>创建 / 提交时间</th>
+          <th class="num">上限</th><th class="num">选用行数</th><th>覆盖查法</th><th>说明 / 错误</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in batches %}
+        <tr>
+          <td>
+            <code class="inline">{{ b.code }}</code>
+            {% if b.id == active_id %}<div style="margin-top:4px"><span class="badge badge-green">当前供数</span></div>{% endif %}
+          </td>
+          <td>{{ b.source_filename }}</td>
+          <td>{{ status_badge(b.status) }}</td>
+          <td class="small">
+            创建 {{ b.created_at }}<br>
+            {% if b.committed_at %}提交 {{ b.committed_at }}{% else %}—{% endif %}
+          </td>
+          <td class="num">{{ b.cap }}</td>
+          <td class="num">{{ b.plan.used_rows if b.plan else '—' }}</td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;max-width:260px">
+              {% if b.plan %}
+                {% for qid in QUERY_IDS %}
+                  {% if qid in b.plan.covered %}<span class="chip ok">{{ QUERY_META[qid].name }}</span>{% endif %}
+                {% endfor %}
+                {% if not b.plan.covered %}<span class="chip no">全部无法供数</span>{% endif %}
+              {% else %}—{% endif %}
+            </div>
+          </td>
+          <td class="small" style="white-space:normal;min-width:220px;max-width:320px">
+            {% if b.status == 'failed' %}
+              <span style="color:var(--red)">{{ b.error }}</span>
+            {% elif b.status == 'trial' %}
+              <span class="muted">试算方案已生成，等待确认提交；不影响当前供数批次。</span>
+            {% else %}
+              <span class="muted">
+                {{ b.stats.n_swipes }} 行刷卡 · {{ b.stats.n_dates }} 日期 · {{ b.stats.n_stations }} 车站 · {{ b.stats.n_cards }} 卡片
+              </span>
+            {% endif %}
+          </td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              {% if b.status == 'committed' %}
+                <a class="btn btn-primary btn-sm" href="{{ url_for('query_page', batch=b.id) }}">查询</a>
+              {% endif %}
+              {% if b.status in ['trial','failed'] %}
+                <a class="btn btn-ghost btn-sm" href="{{ url_for('trial_detail', batch_id=b.id) }}">查看试算</a>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <div class="table-empty">暂无批次。请先到 <a href="{{ url_for('index') }}">上传试算页</a> 操作。</div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>留档与切换机制说明</h2>
+  <ul class="small muted" style="margin:0;padding-left:20px">
+    <li>试算阶段只解析 CSV、计算候选汇总与最优组合，写入 <code class="inline">batches</code> 表的 trial 记录，<b>不写汇总表、不动供数指针</b>。</li>
+    <li>确认提交时，在单个 SQLite 事务内写入所选 <code class="inline">agg_groups / card_counts</code> 行、把批次置为 committed、更新 <code class="inline">meta.active_batch_id</code>；三者同时生效或一起回滚。</li>
+    <li>提交/解析失败时试算批次标记 failed 并记录原因，当前 active 批次与全部已留存汇总不受影响，查询页继续供旧批数据。</li>
+    <li>查询接口与页面只执行 SQLite 聚合 SQL；卡次明细路径用 <code class="inline">SUM(cnt)</code> 与 <code class="inline">COUNT(DISTINCT card)</code> 得到准确人次与去重人数。</li>
+  </ul>
+</section>
+{% endblock %}

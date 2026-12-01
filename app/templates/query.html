@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}客流查询 · 闸机汇总供数{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <h1>常用客流查询（只读 SQLite 留存汇总）</h1>
+  <p>选择批次与查法。每个批次的可查范围由其提交时选定的汇总组合决定；
+     未被覆盖的查法会明确标注“无法供数”，不会给出估算值。跨站同一卡片在合并路径下会按卡片代号重新去重。</p>
+</div>
+
+{% if not batches %}
+  <section class="card">
+    <div class="table-empty">
+      数据库中还没有已提交的汇总批次。<br>
+      请先到 <a href="{{ url_for('index') }}">上传试算页</a> 上传 CSV（或用内置演示样例），确认提交后即可查询。
+    </div>
+  </section>
+{% else %}
+<section class="card">
+  <form method="get" action="{{ url_for('query_page') }}" id="query-form">
+    <div class="form-row" style="align-items:flex-end">
+      <div class="field" style="flex:1;min-width:260px;margin-bottom:0">
+        <label for="batch">供数批次（历史批次留存可查）</label>
+        <select id="batch" name="batch" onchange="document.getElementById('query-form').submit()">
+          {% for b in batches %}
+          <option value="{{ b.id }}" {{ 'selected' if selected_batch and b.id == selected_batch.id else '' }}>
+            {{ b.code }}{% if b.id == active_id %}（当前供数）{% endif %} · {{ b.source_filename }} · {{ b.committed_at }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field" style="width:170px;margin-bottom:0">
+        <label for="date">日期过滤（可选）</label>
+        <input type="date" id="date" name="date" value="{{ date }}">
+      </div>
+      <div class="field" style="width:190px;margin-bottom:0">
+        <label for="station">车站过滤（可选）</label>
+        <input type="text" id="station" name="station" value="{{ station }}" placeholder="如 中心站">
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <button type="submit" class="btn btn-primary">查询</button>
+      </div>
+    </div>
+
+    <div class="q-switch" style="margin-top:16px">
+      {% for qid in QUERY_IDS %}
+        {% set covered_now = selected_batch and selected_batch.plan and qid in selected_batch.plan.covered %}
+        <label class="q-option {{ '' if covered_now else 'missing' }}">
+          <input type="radio" name="q" value="{{ qid }}" {{ 'checked' if qid == current_qid }}
+                 onchange="document.getElementById('query-form').submit()">
+          <span class="q-card">
+            <span class="q-name">
+              {{ QUERY_META[qid].name }}
+              {% if covered_now %}<span class="badge badge-green">可</span>{% else %}<span class="badge badge-red">缺</span>{% endif %}
+            </span>
+            <span class="q-sub">{{ QUERY_META[qid].desc }}</span>
+          </span>
+        </label>
+      {% endfor %}
+    </div>
+  </form>
+</section>
+
+{% if selected_batch %}
+  <section class="card">
+    <h2>
+      查询结果：{{ QUERY_META[qid].name }}
+      <span class="badge badge-blue">{{ selected_batch.code }}</span>
+      {% if selected_batch.id == active_id %}<span class="badge badge-green">当前供数</span>{% endif %}
+    </h2>
+
+    {% if result and result.covered %}
+      <div class="route-note">
+        <span>🔎</span>
+        <div>
+          <b>供数路径：{{ result.route.artifact_label }}</b><br>
+          {{ result.route.mode_label }}。
+          口径：<b>人次</b> = 刷卡行数（卡次之和）；<b>去重人数</b> = 组内不同卡片代号数
+          {% if result.route.mode == 'merge_rededup' %}（合并后以 <code class="inline">COUNT(DISTINCT 卡片)</code> 重新去重，跨站/跨日同卡只计 1 人）{% endif %}。
+        </div>
+      </div>
+
+      {% if qid == 'full' %}
+        {% if result.rows %}
+        <div class="stat-grid">
+          <div class="stat"><div class="k">总人次（刷卡行数）</div><div class="v brand">{{ result.rows[0].trips }}</div></div>
+          <div class="stat"><div class="k">全局去重人数（卡片数）</div><div class="v green">{{ result.rows[0].distinct_cards }}</div></div>
+        </div>
+        <p class="small muted">该结果由批次 {{ selected_batch.code }} 留存汇总直接读出，未回查原始 CSV。</p>
+        {% else %}
+        <div class="alert alert-warn">该查法路径下没有符合过滤条件的数据。</div>
+        {% endif %}
+      {% else %}
+        {% if result.rows %}
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                {% if qid in ['day', 'day_station'] %}<th>日期</th>{% endif %}
+                {% if qid in ['station', 'day_station'] %}<th>车站</th>{% endif %}
+                <th class="num">人次（刷卡次数）</th>
+                <th class="num">去重人数（卡片数）</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for r in result.rows %}
+              <tr>
+                {% if qid in ['day', 'day_station'] %}<td>{{ r.date }}</td>{% endif %}
+                {% if qid in ['station', 'day_station'] %}<td>{{ r.station }}</td>{% endif %}
+                <td class="num">{{ r.trips }}</td>
+                <td class="num">{{ r.distinct_cards }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+            <tfoot>
+              <tr style="background:#f7f9fd;font-weight:700">
+                <td colspan="{{ 1 + (1 if qid == 'day_station' else 0) }}">合计（{{ result.rows | length }} 组）</td>
+                <td class="num">{{ result.rows | sum(attribute='trips') }}</td>
+                <td class="num">—</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p class="small muted" style="margin-top:8px">
+          表中“去重人数”为各分组各自去重；跨组合并时不能直接相加（同一张卡可能出现在多个组），
+          卡次明细路径会在合并查询时重新去重得到准确值。
+        </p>
+        {% else %}
+        <div class="alert alert-warn">没有符合过滤条件的汇总行，请调整日期/车站过滤条件后重试。</div>
+        {% endif %}
+      {% endif %}
+    {% else %}
+      <div class="alert alert-warn">
+        <b>「{{ QUERY_META[qid].name }}」无法供数。</b>
+        原因：{{ result.reason if result else '该批次不可查询' }}。<br>
+        本批可查范围：
+        {% for q in QUERY_IDS %}
+          {% if selected_batch.plan and q in selected_batch.plan.covered %}
+            <a href="{{ url_for('query_page', batch=selected_batch.id, q=q) }}">{{ QUERY_META[q].name }}</a>{% if not loop.last %}、{% endif %}
+          {% endif %}
+        {% endfor %}
+        ；如需该查法，请在新试算中提高行数上限或调整频次权重，使优化组合覆盖它，提交后切换。
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
+{% endif %}
+{% endblock %}

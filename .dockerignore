@@ -1,0 +1,14 @@
+.git
+.gitignore
+.venv
+venv
+**/__pycache__
+*.pyc
+.pytest_cache
+data/*
+!data/.gitkeep
+*.db-wal
+*.db-shm
+tests
+交付报告.md
+README.md

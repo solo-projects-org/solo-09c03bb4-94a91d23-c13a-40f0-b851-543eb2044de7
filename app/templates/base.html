@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}闸机流水汇总供数{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="container topbar-inner">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="brand-mark">闸</span>
+      <span>闸机流水汇总供数
+        <small>Flask + SQLite · 有限行数下的频次最优汇总组合</small>
+      </span>
+    </a>
+    <nav class="nav">
+      <a href="{{ url_for('index') }}" class="{{ 'active' if request.endpoint == 'index' }}">上传试算</a>
+      <a href="{{ url_for('query_page') }}" class="{{ 'active' if request.endpoint == 'query_page' }}">客流查询</a>
+      <a href="{{ url_for('batches_page') }}" class="{{ 'active' if request.endpoint == 'batches_page' }}">批次留档</a>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flashes">
+        {% for category, msg in messages %}
+          <div class="flash flash-{{ category if category in ['success','error','warning','info'] else 'info' }}">{{ msg }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="footer">
+  <div class="container">
+    数据流程：上传 CSV → 试算最优汇总组合（不上线）→ 确认提交后 SQLite 留存并原子切换供数范围；网页查询只读取 SQLite 汇总。
+  </div>
+</footer>
+</body>
+</html>

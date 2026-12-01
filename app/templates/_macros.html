@@ -1,0 +1,30 @@
+{# 通用片段：查法覆盖芯片、批次状态徽章、方案覆盖摘要 #}
+{% macro coverage_chips(plan) %}
+  {% if plan and plan.covered is defined %}
+    {% for qid in QUERY_IDS %}
+      {% if qid in plan.covered %}
+        <span class="chip ok"><span class="dot"></span>{{ QUERY_META[qid].name }}</span>
+      {% else %}
+        <span class="chip no"><span class="dot"></span>{{ QUERY_META[qid].name }}·无法供数</span>
+      {% endif %}
+    {% endfor %}
+  {% else %}
+    <span class="muted small">无方案</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro status_badge(status) %}
+  {% if status == 'committed' %}
+    <span class="badge badge-green">已提交供数</span>
+  {% elif status == 'trial' %}
+    <span class="badge badge-blue">试算中</span>
+  {% elif status == 'failed' %}
+    <span class="badge badge-red">失败</span>
+  {% else %}
+    <span class="badge badge-gray">{{ status }}</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro active_marker(batch, active_id) %}
+  {% if batch.id == active_id %}<span class="badge badge-green">当前供数</span>{% endif %}
+{% endmacro %}

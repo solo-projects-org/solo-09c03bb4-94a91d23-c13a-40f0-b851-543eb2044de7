@@ -1,0 +1,24 @@
+services:
+  gsb-flow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: gsb-flow:latest
+    container_name: gsb-flow
+    ports:
+      - "8000:8000"
+    environment:
+      # 容器内数据目录；SQLite 库文件与上传的试算 CSV 都落在挂载卷中
+      GSB_DATA_DIR: /app/data
+      # 生产部署请通过环境覆盖为随机长字符串；不设置时会在数据目录持久化生成
+      GSB_SECRET_KEY: ${GSB_SECRET_KEY:-gsb-demo-secret-key-please-change}
+      GSB_MAX_UPLOAD_MB: "100"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 8s

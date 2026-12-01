@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% from "_macros.html" import coverage_chips %}
+{% block title %}试算结果 · {{ batch.code }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <h1>试算结果：最优汇总组合 <code class="inline">{{ batch.code }}</code></h1>
+  <p>试算尚未上线，当前供数批次{% if active %}仍为 <code class="inline">{{ active.code }}</code>{% else %}为空{% endif %}，查询不受影响。
+     核对下方方案后再确认提交；提交成功才会把汇总写入 SQLite 并切换可查范围。</p>
+</div>
+
+{% if batch.status == 'failed' %}
+<div class="alert alert-warn">
+  该试算/提交批次已失败：{{ batch.error }}。可返回首页修正参数或文件后重新试算；旧供数批次继续服务。
+</div>
+{% endif %}
+
+<div class="grid grid-2">
+  <section class="card">
+    <h2>批次与数据概况</h2>
+    <dl class="kv">
+      <dt>批次编号</dt><dd><code class="inline">{{ batch.code }}</code></dd>
+      <dt>源文件</dt><dd>{{ batch.source_filename }}</dd>
+      <dt>解析编码</dt><dd>{{ batch.stats.encoding }}</dd>
+      <dt>刷卡行数</dt><dd>{{ batch.stats.n_swipes }} 行（每行一次刷卡）</dd>
+      <dt>日期数</dt><dd>{{ batch.stats.n_dates }}</dd>
+      <dt>车站数</dt><dd>{{ batch.stats.n_stations }}</dd>
+      <dt>卡片数</dt><dd>{{ batch.stats.n_cards }}</dd>
+      <dt>创建时间</dt><dd>{{ batch.created_at }}</dd>
+    </dl>
+
+    <hr class="hr">
+    <h2 style="margin-bottom:10px">优化参数与结果</h2>
+    <dl class="kv">
+      <dt>行数上限</dt><dd>{{ batch.plan.cap }} 行</dd>
+      <dt>频次权重</dt><dd class="small">
+        {% for qid in QUERY_IDS %}{{ QUERY_META[qid].name }}={{ batch.plan.frequencies[qid] | round(0) | int }}{% if not loop.last %} · {% endif %}{% endfor %}
+      </dd>
+      <dt>选中行数</dt><dd><b class="{{ 'text-red' if batch.plan.used_rows > batch.plan.cap else '' }}">{{ batch.plan.used_rows }}</b> / {{ batch.plan.cap }} 行</dd>
+      <dt>频次得分</dt><dd>{{ batch.plan.score | round(1) }}（覆盖查法频次之和，每种查法只计一次）</dd>
+      <dt>覆盖查法</dt><dd><div style="display:flex;gap:6px;flex-wrap:wrap">{{ coverage_chips(batch.plan) }}</div></dd>
+    </dl>
+    <div class="bar {{ 'over' if batch.plan.used_rows > batch.plan.cap else '' }}">
+      <span style="width: {{ [100, (batch.plan.used_rows / batch.plan.cap * 100) | round(1)] | min }}%"></span>
+    </div>
+    <p class="small muted" style="margin:4px 0 0">行数使用率 {{ (batch.plan.used_rows / batch.plan.cap * 100) | round(1) }}%；
+      未覆盖查法：
+      {% if batch.plan.uncovered %}
+        {% for qid in batch.plan.uncovered %}{{ QUERY_META[qid].name }}{% if not loop.last %}、{% endif %}{% endfor %}
+      {% else %}无（四种查法均可供数）{% endif %}。</p>
+  </section>
+
+  <section class="card">
+    <h2>每种查法的供数路径</h2>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>查法</th><th>状态</th><th>取数路径</th></tr></thead>
+        <tbody>
+        {% for qid in QUERY_IDS %}
+          {% set route = batch.plan.routes.get(qid) %}
+          <tr>
+            <td><b>{{ QUERY_META[qid].name }}</b><br><span class="small muted">{{ QUERY_META[qid].desc }}</span></td>
+            <td>{% if route %}<span class="badge badge-green">可供数</span>{% else %}<span class="badge badge-red">无法供数</span>{% endif %}</td>
+            <td class="small">
+              {% if route %}
+                <b>{{ route.artifact_label }}</b><br>
+                <span class="muted">{{ route.mode_label }}</span>
+              {% else %}
+                <span class="muted">所选组合未包含可覆盖该查法的汇总产物；查询页将明确标注无法供数。</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="confirm-box">
+      <b>提交即切换：</b>确认后，选中的 {{ batch.plan.selected | length }} 个汇总产物将写入 SQLite，
+      本批次成为当前供数批次，查询页可查范围同步变为上方覆盖集合；
+      {% if active %}旧批 <code class="inline">{{ active.code }}</code> 的汇总保留在库中，仍可按批次查询。{% endif %}
+      若提交过程失败，事务回滚，当前供数批次保持不变。
+      <form method="post" action="{{ url_for('commit', batch_id=batch.id) }}"
+            onsubmit="return confirm('确认提交批次 {{ batch.code }} 并切换为当前供数批次？');"
+            style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
+        <button type="submit" class="btn btn-primary">确认提交并切换供数批次</button>
+        <a class="btn btn-ghost" href="{{ url_for('index') }}">返回首页（不提交）</a>
+        <a class="btn btn-ghost" href="{{ url_for('batches_page') }}">批次留档</a>
+      </form>
+    </div>
+  </section>
+</div>
+
+<section class="card">
+  <h2>候选汇总产物与选择结果（共 8 种，枚举全部组合择优）</h2>
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>选中</th><th>汇总产物</th><th>说明</th><th>落库表</th><th class="num">行数</th><th>可覆盖查法</th></tr>
+      </thead>
+      <tbody>
+        {% for a in batch.plan.artifacts %}
+        <tr style="{{ 'background:#f3f8ff' if a.selected else '' }}">
+          <td>{% if a.selected %}<span class="badge badge-blue">✓ 选用</span>{% else %}<span class="badge badge-gray">未选</span>{% endif %}</td>
+          <td><b>{{ a.label }}</b><br><code class="inline small">{{ a.key }}</code></td>
+          <td class="small muted" style="white-space:normal;min-width:260px">{{ a.detail }}</td>
+          <td class="small"><code class="inline">{{ a.table }}</code><br><span class="muted">粒度 {{ a.granularity }}</span></td>
+          <td class="num">{{ a.rows }}</td>
+          <td><div style="display:flex;gap:6px;flex-wrap:wrap">
+            {% for name in a.covered_names %}<span class="chip">{{ name }}</span>{% endfor %}
+          </div></td>
+        </tr>
+        {% endfor %}
+        <tr>
+          <td colspan="4" style="text-align:right"><b>选中组合总行数</b></td>
+          <td class="num"><b>{{ batch.plan.used_rows }}</b> / 上限 {{ batch.plan.cap }}</td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small muted" style="margin-bottom:0">
+    优化规则：枚举全部 256 个子集 → 剔除总行数超过上限者 → 以覆盖查法的频次之和最大为目标（并集去重，每种查法只计一次）
+    → 同分依次按覆盖查法数、占用行数、产物数、固定次序决胜。
+  </p>
+</section>
+{% endblock %}

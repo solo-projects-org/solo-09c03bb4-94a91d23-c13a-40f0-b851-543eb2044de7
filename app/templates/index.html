@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% from "_macros.html" import coverage_chips, status_badge, active_marker %}
+{% block title %}上传试算 · 闸机流水汇总供数{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <h1>闸机刷卡流水 → 有限行数汇总供数</h1>
+  <p>上传含 <b>日期、车站、卡片代号</b> 的刷卡 CSV（每行一次刷卡），填写汇总行数上限与四种查法的频次。
+     系统枚举“分组汇总 + 组内卡次明细”的组合，选出<b>总行数不超限、覆盖频次最高</b>的方案（每种查法只计一次）。
+     试算不会影响线上供数；确认提交后，汇总与可查范围在一个事务内一起切换，旧批始终留存可查。</p>
+</div>
+
+<div class="steps">
+  <div class="step-card">
+    <div class="n">1</div>
+    <h3>上传 CSV 与参数</h3>
+    <p>设置行数上限和按日 / 按站 / 按日分站 / 查全量四种频次，可直接用内置演示样例体验。</p>
+  </div>
+  <div class="step-card">
+    <div class="n">2</div>
+    <h3>试算最优组合</h3>
+    <p>查看选中的汇总产物、行数占用、频次得分与每种查法的取数路径（直读或合并重去重）。</p>
+  </div>
+  <div class="step-card">
+    <div class="n">3</div>
+    <h3>确认提交并切换</h3>
+    <p>汇总写入 SQLite 后原子切换供数批次；失败自动保留旧批，查询页只读取留存汇总。</p>
+  </div>
+</div>
+
+<div class="grid grid-2">
+  <section class="card">
+    <h2><span class="step">1</span>上传刷卡 CSV 并填写试算参数</h2>
+    <form method="post" action="{{ url_for('trial') }}" enctype="multipart/form-data">
+      <div class="field">
+        <label for="csv">刷卡 CSV 文件</label>
+        <div class="file-drop">
+          <input type="file" id="csv" name="csv" accept=".csv,text/csv">
+          <div class="hint" style="margin-top:8px">
+            表头需包含日期、车站、卡片代号（兼容 日期/date、车站/station、卡片代号/card 等写法；UTF-8 或 GBK）。
+            没有文件时可点下方“用内置演示样例试算”。
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="cap">汇总行数上限（所有选中产物的行数之和）</label>
+        <input type="number" id="cap" name="cap" min="1" step="1" required
+               value="{{ defaults_cap }}" inputmode="numeric">
+      </div>
+
+      <div class="field">
+        <label>四种查法的频次（权重，越大越优先覆盖；可为 0）</label>
+        <div class="freq-grid">
+          {% for qid in QUERY_IDS %}
+          <div class="field" style="margin-bottom:0">
+            <label for="freq_{{ qid }}">{{ QUERY_META[qid].name }}</label>
+            <input type="number" id="freq_{{ qid }}"
+                   name="{{ {'day':'freq_day','station':'freq_station','day_station':'freq_day_station','full':'freq_full'}[qid] }}"
+                   min="0" step="1" required value="{{ defaults_freq[qid] | int }}">
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="submit" name="source" value="upload" class="btn btn-primary">开始试算</button>
+        <button type="submit" name="source" value="demo" class="btn btn-secondary">用内置演示样例试算</button>
+        <a class="btn btn-ghost" href="{{ url_for('query_page') }}">前往客流查询</a>
+      </div>
+      <p class="small muted" style="margin-top:12px;margin-bottom:0">
+        说明：试算只生成“试算批次”，不改动当前供数；提交动作在试算结果页确认后才执行。
+      </p>
+    </form>
+  </section>
+
+  <section>
+    <div class="card">
+      <h2><span class="step">●</span>当前供数批次</h2>
+      {% if active %}
+        <dl class="kv">
+          <dt>批次编号</dt><dd><code class="inline">{{ active.code }}</code></dd>
+          <dt>源文件</dt><dd>{{ active.source_filename }}</dd>
+          <dt>提交时间</dt><dd>{{ active.committed_at }}</dd>
+          <dt>刷卡行数</dt><dd>{{ active.stats.n_swipes }} 行</dd>
+          <dt>规模</dt><dd>{{ active.stats.n_dates }} 个日期 · {{ active.stats.n_stations }} 个车站 · {{ active.stats.n_cards }} 张卡片</dd>
+          <dt>行数占用</dt><dd>{{ active.plan.used_rows }} / {{ active.plan.cap }} 行（频次得分 {{ active.plan.score | round(1) }}）</dd>
+        </dl>
+        <hr class="hr">
+        <div class="small muted" style="margin-bottom:8px">本批可查范围：</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">{{ coverage_chips(active.plan) }}</div>
+        <div class="actions">
+          <a class="btn btn-primary btn-sm" href="{{ url_for('query_page', batch=active.id) }}">查询本批客流</a>
+          <a class="btn btn-ghost btn-sm" href="{{ url_for('batches_page') }}">查看全部批次留档</a>
+        </div>
+      {% else %}
+        <div class="table-empty">
+          还没有已提交的供数批次。<br>
+          请先在左侧上传 CSV 试算，并在试算结果页确认提交。
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <h2>汇总组合如何选？</h2>
+      <p class="small muted" style="margin-top:0">
+        候选产物共 8 种：四个粒度的<b>分组汇总</b>（各组人次 + 去重人数，同粒度直读），
+        以及四个粒度的<b>组内卡次明细</b>（每组每张卡的刷卡次数；合并到按日/按站/全量时
+        用 <code class="inline">COUNT(DISTINCT 卡片)</code> 重新去重，可正确处理跨站同卡）。
+      </p>
+      <p class="small muted" style="margin-bottom:0">
+        优化器枚举全部 <code class="inline">2⁸=256</code> 种子集，剔除超上限组合，
+        按“被覆盖查法的频次之和”取最大；同一查法被多个产物覆盖时<b>只计一次</b>。
+        未被选中组合覆盖的查法，查询页会明确标注“无法供数”。
+      </p>
+    </div>
+  </section>
+</div>
+
+<section class="card">
+  <h2>最近批次</h2>
+  {% if batches %}
+  <div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr><th>批次</th><th>源文件</th><th>状态</th><th>创建时间</th><th class="num">上限</th><th class="num">选用行数</th><th>覆盖查法</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+        {% for b in batches %}
+        <tr>
+          <td><code class="inline">{{ b.code }}</code>
+            {% if active and b.id == active.id %}<span class="badge badge-green" style="margin-left:6px">当前供数</span>{% endif %}
+          </td>
+          <td>{{ b.source_filename }}</td>
+          <td>{{ status_badge(b.status) }}</td>
+          <td class="small">{{ b.created_at }}</td>
+          <td class="num">{{ b.cap }}</td>
+          <td class="num">{{ b.plan.used_rows if b.plan else '—' }}</td>
+          <td><div style="display:flex;gap:6px;flex-wrap:wrap">
+            {% if b.plan %}{% for qid in QUERY_IDS %}{% if qid in b.plan.covered %}<span class="chip ok">{{ QUERY_META[qid].name }}</span>{% endif %}{% endfor %}{% else %}—{% endif %}
+          </div></td>
+          <td>
+            {% if b.status == 'committed' %}
+              <a class="btn btn-primary btn-sm" href="{{ url_for('query_page', batch=b.id) }}">查询</a>
+            {% endif %}
+            {% if b.status in ['trial','failed'] %}
+              <a class="btn btn-ghost btn-sm" href="{{ url_for('trial_detail', batch_id=b.id) }}">查看试算</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="small muted" style="margin:10px 0 0">完整留档见 <a href="{{ url_for('batches_page') }}">批次留档页</a>；旧批次在换批期间与切换后均可查询。</p>
+  {% else %}
+    <div class="table-empty">暂无批次记录。</div>
+  {% endif %}
+</section>
+{% endblock %}
